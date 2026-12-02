@@ -8,15 +8,19 @@
     {
       "binding": "DB",
       "database_name": "vehicle-diagnosis-db",
-      "database_id": "d41fc1c2-e5bc-4064-8d18-333162b293be",
+      "database_id": "aa06e120-9000-49c9-87c8-4e891bec2709",
       "migrations_dir": "migrations"
     }
   ],
-  "r2_buckets": [
-    {
-      "binding": "PHOTOS",
-      "bucket_name": "vehicle-diagnosis-photos"
-    }
+  // Photo storage. The code uses R2 (PHOTOS) when bound, otherwise KV (PHOTOS_KV).
+  // R2 needs to be enabled in the Cloudflare dashboard (payment method on file).
+  // Once enabled: `wrangler r2 bucket create vehicle-diagnosis-photos`, then
+  // uncomment the block below and redeploy. Existing KV photos stay readable.
+  // "r2_buckets": [
+  //   { "binding": "PHOTOS", "bucket_name": "vehicle-diagnosis-photos" }
+  // ],
+  "kv_namespaces": [
+    { "binding": "PHOTOS_KV", "id": "b020e3550e7d4e58bac956b444d03542" }
   ],
   "vars": {
     "MAX_PHOTO_BYTES": "20971520"

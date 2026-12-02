@@ -190,7 +190,7 @@ async function getSession(id, env, url) {
 
 async function deleteSession(id, env) {
   const photos = await env.DB.prepare('SELECT r2_key FROM photos WHERE session_id = ?').bind(id).all();
-  if (photos.results.length) await env.PHOTOS.delete(photos.results.map((p) => p.r2_key));
+  await storage(env).remove(photos.results.map((p) => p.r2_key));
   await env.DB.batch([
     env.DB.prepare('DELETE FROM results WHERE session_id = ?').bind(id),
     env.DB.prepare('DELETE FROM photos WHERE session_id = ?').bind(id),
@@ -254,7 +254,7 @@ async function uploadPhoto(request, id, env) {
   const ext = (filename.match(/\.[a-z0-9]{2,5}$/i) || [''])[0].toLowerCase();
   const key = `sessions/${id}/${photoId}${ext}`;
 
-  await env.PHOTOS.put(key, bytes, { httpMetadata: { contentType }, customMetadata: { filename, session_id: id } });
+  await storage(env).put(key, bytes, contentType, { filename, session_id: id });
   await env.DB.prepare(
     'INSERT INTO photos (id, session_id, r2_key, filename, content_type, size) VALUES (?, ?, ?, ?, ?, ?)'
   ).bind(photoId, id, key, filename, contentType, bytes.byteLength).run();
@@ -274,12 +274,11 @@ async function downloadPhoto(id, photoId, env) {
     .bind(photoId, id).first();
   if (!row) return json({ error: 'not_found' }, 404);
 
-  const obj = await env.PHOTOS.get(row.r2_key);
+  const obj = await storage(env).get(row.r2_key);
   if (!obj) return json({ error: 'not_found', message: 'object missing in storage' }, 404);
 
   const headers = new Headers();
-  obj.writeHttpMetadata(headers);
-  headers.set('etag', obj.httpEtag);
+  if (obj.etag) headers.set('etag', obj.etag);
   headers.set('content-type', row.content_type || 'application/octet-stream');
   headers.set('content-disposition', `inline; filename="${encodeURIComponent(row.filename || 'photo')}"`);
   headers.set('cache-control', 'private, max-age=3600');
@@ -320,6 +319,36 @@ async function getResult(id, env) {
   if (!row) return json({ error: 'not_found' }, 404);
   if (!row.result) return json({ session_id: id, status: row.status, result: null }, 202); // not ready yet
   return json({ session_id: id, status: row.status, worker_id: row.worker_id, created_at: row.created_at, result: parse(row.result) });
+}
+
+// ---------- photo storage (R2 preferred, KV fallback) ----------
+
+function storage(env) {
+  if (env.PHOTOS) {
+    return {
+      kind: 'r2',
+      put: (key, bytes, contentType, meta) =>
+        env.PHOTOS.put(key, bytes, { httpMetadata: { contentType }, customMetadata: meta }),
+      get: async (key) => {
+        const o = await env.PHOTOS.get(key);
+        return o ? { body: o.body, etag: o.httpEtag } : null;
+      },
+      remove: async (keys) => { if (keys.length) await env.PHOTOS.delete(keys); },
+    };
+  }
+  if (env.PHOTOS_KV) {
+    return {
+      kind: 'kv',
+      put: (key, bytes, contentType, meta) =>
+        env.PHOTOS_KV.put(key, bytes, { metadata: { contentType, ...meta } }),
+      get: async (key) => {
+        const body = await env.PHOTOS_KV.get(key, { type: 'stream' });
+        return body ? { body, etag: null } : null;
+      },
+      remove: async (keys) => { await Promise.all(keys.map((k) => env.PHOTOS_KV.delete(k))); },
+    };
+  }
+  throw new Error('no photo storage bound (PHOTOS r2 or PHOTOS_KV kv)');
 }
 
 // ---------- helpers ----------
