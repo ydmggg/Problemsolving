@@ -8,7 +8,7 @@
     {
       "binding": "DB",
       "database_name": "vehicle-diagnosis-db",
-      "database_id": "REPLACE_AFTER_CREATE",
+      "database_id": "d41fc1c2-e5bc-4064-8d18-333162b293be",
       "migrations_dir": "migrations"
     }
   ],
