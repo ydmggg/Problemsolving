@@ -89,10 +89,10 @@
         <span id="listInfo" class="quiet"></span>
       </div>
       <table>
-        <thead><tr><th>접수일시</th><th>차량번호</th><th>모델</th><th>연식</th><th>상태</th><th>사진</th><th>성적서</th><th></th></tr></thead>
+        <thead><tr><th class="no-print"><input type="checkbox" id="chkAll" title="전체 선택"></th><th>접수일시</th><th>차량번호</th><th>모델</th><th>연식</th><th>상태</th><th>사진</th><th>성적서</th><th class="no-print"></th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
-      <div class="toolbar" style="margin-top:12px"><button id="btnMore">더 보기</button></div>
+      <div class="toolbar" style="margin-top:12px"><button id="btnMore">더 보기</button><span class="grow" style="flex:1"></span><button id="btnBulkDelete" class="danger" disabled>선택 삭제</button></div>
     </div>
   </section>
 
@@ -169,22 +169,24 @@
   }
 
   async function loadList(append = false) {
-    if (!append) { offset = 0; $('rows').innerHTML = '<tr><td colspan="8" class="quiet">불러오는 중...</td></tr>'; }
+    if (!append) { offset = 0; $('rows').innerHTML = '<tr><td colspan="9" class="quiet">불러오는 중...</td></tr>'; }
     try {
       const { sessions } = await api('/api/sessions?' + filters());
       const html = sessions.map((s) => {
         const v = s.vehicle || {};
         return `<tr class="row" data-id="${esc(s.id)}">
+          <td class="no-print"><input type="checkbox" class="chk" data-id="${esc(s.id)}"></td>
           <td>${esc(fmtDate(s.created_at))}</td><td><b>${esc(v.plate || '-')}</b></td><td>${esc(v.model || '-')}</td><td>${esc(v.year || '-')}</td>
           <td>${badge(s.status)}</td><td>${esc(s.photo_count)}장</td><td>${s.has_result ? '있음' : '<span class="quiet">없음</span>'}</td>
-          <td class="no-print"><button data-open="${esc(s.id)}">성적서</button></td></tr>`;
+          <td class="no-print" style="white-space:nowrap"><button data-open="${esc(s.id)}">성적서</button> <button class="danger" data-del="${esc(s.id)}" data-plate="${esc(v.plate || '')}">삭제</button></td></tr>`;
       }).join('');
       if (append) $('rows').insertAdjacentHTML('beforeend', html);
-      else $('rows').innerHTML = html || '<tr><td colspan="8" class="quiet">해당하는 진단이 없습니다.</td></tr>';
+      else $('rows').innerHTML = html || '<tr><td colspan="9" class="quiet">해당하는 진단이 없습니다.</td></tr>';
       offset += sessions.length;
       $('btnMore').disabled = sessions.length < pageSize;
       $('listInfo').textContent = `${offset}건 표시`;
-    } catch (e) { $('rows').innerHTML = `<tr><td colspan="8" class="err">${esc(e.message)}</td></tr>`; }
+      $('chkAll').checked = false; updateBulk();
+    } catch (e) { $('rows').innerHTML = `<tr><td colspan="9" class="err">${esc(e.message)}</td></tr>`; }
   }
 
   // generic JSON -> rows
@@ -254,6 +256,24 @@
     } catch (e) { $('report').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
   }
 
+  async function deleteSessions(ids, label) {
+    if (!ids.length) return;
+    if (!confirm(`${label}
+사진·결과까지 서버에서 삭제됩니다. 되돌릴 수 없습니다. 삭제할까요?`)) return;
+    let ok = 0, fail = 0;
+    for (const id of ids) {
+      try { await api('/api/sessions/' + encodeURIComponent(id), { method: 'DELETE' }); ok++; } catch { fail++; }
+    }
+    if (fail) alert(`${ok}건 삭제, ${fail}건 실패`);
+    loadList(); loadStorage().catch(() => {});
+  }
+  function selectedIds() { return [...document.querySelectorAll('#rows .chk:checked')].map((c) => c.dataset.id); }
+  function updateBulk() {
+    const n = selectedIds().length;
+    $('btnBulkDelete').disabled = n === 0;
+    $('btnBulkDelete').textContent = n ? `선택 삭제 (${n}건)` : '선택 삭제';
+  }
+
   async function deleteCurrent() {
     const id = $('btnDelete').dataset.id;
     if (!id || !confirm('이 진단(사진·결과 포함)을 서버에서 삭제합니다. 되돌릴 수 없습니다. 삭제할까요?')) return;
@@ -282,9 +302,14 @@
   $('btnDelete').onclick = deleteCurrent;
   $('btnRaw').onclick = () => $('raw').classList.toggle('hidden');
   $('rows').addEventListener('click', (e) => {
+    const del = e.target.closest('button[data-del]');
+    if (del) { e.stopPropagation(); deleteSessions([del.dataset.del], `차량 ${del.dataset.plate || ''} 진단 1건`); return; }
+    if (e.target.classList.contains('chk')) { updateBulk(); return; }
     const tr = e.target.closest('tr.row'); if (!tr) return;
     location.hash = '#/s/' + encodeURIComponent(tr.dataset.id);
   });
+  $('chkAll').addEventListener('change', (e) => { document.querySelectorAll('#rows .chk').forEach((c) => { c.checked = e.target.checked; }); updateBulk(); });
+  $('btnBulkDelete').onclick = () => { const ids = selectedIds(); deleteSessions(ids, `선택한 진단 ${ids.length}건`); };
   route();
 })();
 </script>
