@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>qoem 차량 AI 진단 관리</title>
+<style>
+  :root { --ink:#1a1a1a; --quiet:#6b7280; --line:#e5e7eb; --bg:#f6f7f9; --card:#fff; --accent:#2563eb; --bad:#dc2626; --warn:#d97706; --good:#16a34a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 -apple-system, "Malgun Gothic", "Apple SD Gothic Neo", Segoe UI, sans-serif; color:var(--ink); background:var(--bg); }
+  header { background:var(--card); border-bottom:1px solid var(--line); padding:10px 20px; display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; display:flex; align-items:center; gap:10px; }
+  .logo { display:block; }
+  .brand { color:#2fb34a; font-weight:700; }
+  header .grow { flex:1; }
+  main { max-width:1100px; margin:20px auto; padding:0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 20px; margin-bottom:16px; }
+  button { font:inherit; padding:6px 12px; border:1px solid var(--line); border-radius:8px; background:#fff; cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button.danger { color:var(--bad); border-color:#fecaca; }
+  button:disabled { opacity:.5; cursor:default; }
+  input, select { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:8px; background:#fff; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-weight:600; color:var(--quiet); font-size:12.5px; white-space:nowrap; }
+  tr.row:hover { background:#f3f6fb; cursor:pointer; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; }
+  .b-pending { background:#eef2ff; color:#3730a3; } .b-processing { background:#fff7ed; color:#9a3412; }
+  .b-done { background:#ecfdf5; color:#065f46; } .b-failed { background:#fef2f2; color:#991b1b; }
+  .sev-high { color:var(--bad); } .sev-medium { color:var(--warn); } .sev-low { color:var(--good); }
+  .filters { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+  .quiet { color:var(--quiet); font-size:12.5px; }
+  .bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; width:160px; display:inline-block; vertical-align:middle; }
+  .bar > i { display:block; height:100%; background:var(--accent); }
+  .kv { width:auto; } .kv th { width:140px; color:var(--ink); background:#fafafa; }
+  .photos { display:grid; grid-template-columns:repeat(auto-fill, minmax(160px, 1fr)); gap:10px; }
+  .photos figure { margin:0; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:#fafafa; }
+  .photos img { width:100%; height:140px; object-fit:cover; display:block; cursor:zoom-in; }
+  .photos figcaption { padding:4px 8px; font-size:12px; color:var(--quiet); word-break:break-all; }
+  .report h2 { font-size:20px; margin:0 0 4px; } .report h3 { font-size:15px; margin:20px 0 8px; border-left:4px solid var(--accent); padding-left:8px; }
+  .summary { font-size:17px; font-weight:600; margin:4px 0; }
+  .sign { display:flex; gap:40px; margin-top:28px; }
+  .sign div { flex:1; border-top:1px solid var(--ink); padding-top:6px; }
+  .login { max-width:360px; margin:80px auto; }
+  .login input { width:100%; margin:8px 0 12px; }
+  .err { color:var(--bad); font-size:13px; min-height:18px; }
+  .toolbar { display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap; }
+  pre { background:#fafafa; border:1px solid var(--line); border-radius:8px; padding:10px; overflow:auto; font-size:12.5px; }
+  .hidden { display:none !important; }
+  @media print {
+    body { background:#fff; } header, .toolbar, .filters, .no-print { display:none !important; }
+    main { max-width:none; margin:0; padding:0; } .card { border:none; padding:0; }
+    .photos img { height:180px; cursor:default; } a { color:inherit; text-decoration:none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1><svg class="logo" viewBox="0 0 120 40" width="90" height="30" aria-label="qoem" role="img"><text x="2" y="31" font-family="Arial Rounded MT Bold, Nunito, Arial, sans-serif" font-size="34" font-weight="700" fill="#2fb34a" letter-spacing="-1">qoem</text><path d="M104 7c5-3 10-2 13 1-3 4-8 5-13 3 0-1 0-3 0-4z" fill="#8ad24d"/></svg><span>차량 AI 진단 관리</span></h1>
+  <span id="storage" class="quiet"></span>
+  <span class="grow"></span>
+  <button id="btnList" class="no-print">목록</button>
+  <button id="btnLogout" class="no-print">로그아웃</button>
+</header>
+<main>
+  <section id="login" class="card login hidden">
+    <div style="margin-bottom:10px"><svg class="logo" viewBox="0 0 120 40" width="120" height="40" aria-label="qoem" role="img"><text x="2" y="31" font-family="Arial Rounded MT Bold, Nunito, Arial, sans-serif" font-size="34" font-weight="700" fill="#2fb34a" letter-spacing="-1">qoem</text><path d="M104 7c5-3 10-2 13 1-3 4-8 5-13 3 0-1 0-3 0-4z" fill="#8ad24d"/></svg></div>
+    <h2 style="margin-top:0">관리자 로그인</h2>
+    <label>관리자 비밀번호</label>
+    <input id="pw" type="password" autocomplete="current-password" placeholder="비밀번호">
+    <div id="loginErr" class="err"></div>
+    <button id="btnLogin" class="primary" style="width:100%">들어가기</button>
+  </section>
+
+  <section id="list" class="hidden">
+    <div class="card">
+      <div class="filters">
+        <select id="fStatus">
+          <option value="">전체 상태</option>
+          <option value="pending">대기</option>
+          <option value="processing">처리중</option>
+          <option value="done">완료</option>
+          <option value="failed">실패</option>
+        </select>
+        <input id="fQ" placeholder="차량번호 / 모델 검색" style="width:200px">
+        <input id="fFrom" type="date"> ~ <input id="fTo" type="date">
+        <button id="btnSearch" class="primary">검색</button>
+        <button id="btnReset">초기화</button>
+        <span id="listInfo" class="quiet"></span>
+      </div>
+      <table>
+        <thead><tr><th>접수일시</th><th>차량번호</th><th>모델</th><th>연식</th><th>상태</th><th>사진</th><th>성적서</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="toolbar" style="margin-top:12px"><button id="btnMore">더 보기</button></div>
+    </div>
+  </section>
+
+  <section id="detail" class="hidden">
+    <div class="toolbar">
+      <button id="btnBack">← 목록으로</button>
+      <button id="btnPrint" class="primary">인쇄 / PDF 저장</button>
+      <button id="btnDelete" class="danger">이 진단 삭제</button>
+      <button id="btnRaw">원본 JSON 보기</button>
+    </div>
+    <div class="card report" id="report"></div>
+    <div class="card hidden" id="raw"><pre id="rawPre"></pre></div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const KEY = 'vd_admin_key';
+  const STATUS = { pending: '대기', processing: '처리중', done: '완료', failed: '실패' };
+  const SEV = { high: '심각', medium: '주의', low: '양호', critical: '심각', warning: '주의', ok: '양호', normal: '양호' };
+  const VEH = { plate: '차량번호', model: '모델', year: '연식', mileage: '주행거리', vin: '차대번호', maker: '제조사', brand: '제조사', owner: '소유자', phone: '연락처', fuel: '연료', color: '색상' };
+  let key = localStorage.getItem(KEY) || '';
+  let offset = 0, pageSize = 50;
+  const blobUrls = [];
+
+  // ---------- api ----------
+  async function api(path, opts = {}) {
+    const res = await fetch(path, { ...opts, headers: { 'x-api-key': key, ...(opts.headers || {}) } });
+    if (res.status === 401) { logout(); throw new Error('비밀번호가 틀렸거나 만료되었습니다'); }
+    const ct = res.headers.get('content-type') || '';
+    const body = ct.includes('json') ? await res.json() : await res.blob();
+    if (!res.ok && res.status !== 202) throw new Error(body?.message || body?.error || ('HTTP ' + res.status));
+    return body;
+  }
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmtDate = (s) => s ? new Date(s).toLocaleString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+  const fmtBytes = (b) => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.round(b / 1024) + ' KB';
+  const badge = (st) => `<span class="badge b-${esc(st)}">${esc(STATUS[st] || st)}</span>`;
+
+  // ---------- views ----------
+  function show(id) {
+    for (const v of ['login', 'list', 'detail']) $(v).classList.toggle('hidden', v !== id);
+    $('btnList').classList.toggle('hidden', id === 'login');
+    $('btnLogout').classList.toggle('hidden', id === 'login');
+  }
+  function logout() { key = ''; localStorage.removeItem(KEY); $('storage').textContent = ''; show('login'); }
+
+  async function login() {
+    const pw = $('pw').value.trim();
+    if (!pw) return;
+    key = pw; $('loginErr').textContent = '';
+    try {
+      await loadStorage();
+      localStorage.setItem(KEY, key);
+      $('pw').value = '';
+      location.hash = '#/list';
+    } catch (e) { key = ''; $('loginErr').textContent = e.message; }
+  }
+
+  async function loadStorage() {
+    const s = await api('/api/storage');
+    $('storage').innerHTML = `저장공간 <span class="bar"><i style="width:${Math.min(100, s.percent)}%"></i></span> ${esc(s.used_mb)} / ${esc(s.limit_mb)} MB (${esc(s.percent)}%) · 세션 ${esc(s.sessions.total)}건 · 사진 ${esc(s.photo_count)}장`;
+    return s;
+  }
+
+  function filters() {
+    const p = new URLSearchParams({ order: 'desc', limit: pageSize, offset });
+    if ($('fStatus').value) p.set('status', $('fStatus').value);
+    if ($('fQ').value.trim()) p.set('q', $('fQ').value.trim());
+    if ($('fFrom').value) p.set('from', $('fFrom').value);
+    if ($('fTo').value) p.set('to', $('fTo').value);
+    return p;
+  }
+
+  async function loadList(append = false) {
+    if (!append) { offset = 0; $('rows').innerHTML = '<tr><td colspan="8" class="quiet">불러오는 중...</td></tr>'; }
+    try {
+      const { sessions } = await api('/api/sessions?' + filters());
+      const html = sessions.map((s) => {
+        const v = s.vehicle || {};
+        return `<tr class="row" data-id="${esc(s.id)}">
+          <td>${esc(fmtDate(s.created_at))}</td><td><b>${esc(v.plate || '-')}</b></td><td>${esc(v.model || '-')}</td><td>${esc(v.year || '-')}</td>
+          <td>${badge(s.status)}</td><td>${esc(s.photo_count)}장</td><td>${s.has_result ? '있음' : '<span class="quiet">없음</span>'}</td>
+          <td class="no-print"><button data-open="${esc(s.id)}">성적서</button></td></tr>`;
+      }).join('');
+      if (append) $('rows').insertAdjacentHTML('beforeend', html);
+      else $('rows').innerHTML = html || '<tr><td colspan="8" class="quiet">해당하는 진단이 없습니다.</td></tr>';
+      offset += sessions.length;
+      $('btnMore').disabled = sessions.length < pageSize;
+      $('listInfo').textContent = `${offset}건 표시`;
+    } catch (e) { $('rows').innerHTML = `<tr><td colspan="8" class="err">${esc(e.message)}</td></tr>`; }
+  }
+
+  // generic JSON -> rows
+  function flat(obj, prefix = '') {
+    const out = [];
+    for (const [k, v] of Object.entries(obj || {})) {
+      const name = prefix ? prefix + '.' + k : k;
+      if (v && typeof v === 'object' && !Array.isArray(v)) out.push(...flat(v, name));
+      else out.push([name, Array.isArray(v) ? JSON.stringify(v) : v]);
+    }
+    return out;
+  }
+  const kvTable = (rows, labels = {}) => rows.length
+    ? `<table class="kv">${rows.map(([k, v]) => `<tr><th>${esc(labels[k] || k)}</th><td>${esc(v)}</td></tr>`).join('')}</table>`
+    : '<p class="quiet">없음</p>';
+  function objTable(arr) {
+    const cols = [...new Set(arr.flatMap((o) => Object.keys(o && typeof o === 'object' ? o : { value: 1 })))];
+    return `<table><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${arr.map((o) =>
+      `<tr>${cols.map((c) => `<td>${esc(typeof o === 'object' ? (typeof o[c] === 'object' ? JSON.stringify(o[c]) : o[c]) : o)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+  }
+  function resultHtml(r) {
+    if (!r) return '<p class="quiet">아직 진단 결과가 없습니다.</p>';
+    const { _worker_id, _created_at, summary, severity, confidence, ...rest } = r;
+    let h = '';
+    if (summary) h += `<p class="summary">${esc(summary)}</p>`;
+    const line = [];
+    if (severity) line.push(`판정: <b class="sev-${esc(String(severity).toLowerCase())}">${esc(SEV[String(severity).toLowerCase()] || severity)}</b> (${esc(severity)})`);
+    if (confidence != null) line.push(`신뢰도: ${esc(Math.round((confidence <= 1 ? confidence * 100 : confidence)))}%`);
+    if (line.length) h += `<p>${line.join(' · ')}</p>`;
+    const kv = [];
+    for (const [k, v] of Object.entries(rest)) {
+      if (Array.isArray(v) && v.length) h += `<h4 style="margin:14px 0 6px">${esc(k)}</h4>` + objTable(v);
+      else if (v && typeof v === 'object') kv.push(...flat(v, k));
+      else kv.push([k, v]);
+    }
+    if (kv.length) h += kvTable(kv);
+    return h;
+  }
+
+  async function openDetail(id) {
+    show('detail'); $('raw').classList.add('hidden');
+    $('report').innerHTML = '<p class="quiet">불러오는 중...</p>';
+    blobUrls.splice(0).forEach(URL.revokeObjectURL);
+    try {
+      const s = await api('/api/sessions/' + encodeURIComponent(id));
+      $('rawPre').textContent = JSON.stringify(s, null, 2);
+      $('btnDelete').dataset.id = id;
+      const v = s.vehicle || {};
+      $('report').innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between"><h2>차량 AI 진단 성적서</h2><svg class="logo" viewBox="0 0 120 40" width="105" height="35" aria-label="qoem" role="img"><text x="2" y="31" font-family="Arial Rounded MT Bold, Nunito, Arial, sans-serif" font-size="34" font-weight="700" fill="#2fb34a" letter-spacing="-1">qoem</text><path d="M104 7c5-3 10-2 13 1-3 4-8 5-13 3 0-1 0-3 0-4z" fill="#8ad24d"/></svg></div>
+        <p class="quiet">접수 ${esc(fmtDate(s.created_at))} · 상태 ${badge(s.status)} · 세션 ${esc(s.id)}${s.result?._created_at ? ' · 진단 완료 ' + esc(fmtDate(s.result._created_at)) : ''}${s.result?._worker_id ? ' · 진단 PC ' + esc(s.result._worker_id) : ''}</p>
+        <h3>차량 정보</h3>${kvTable(flat(v), VEH)}
+        <h3>접수 데이터</h3>${kvTable(flat(s.data || {}))}
+        <h3>진단 결과</h3>${resultHtml(s.result)}
+        <h3>사진 (${s.photos.length}장)</h3><div class="photos" id="photos">${s.photos.map((p) => `<figure data-pid="${esc(p.id)}"><img alt="${esc(p.filename)}"><figcaption>${esc(p.filename)} · ${esc(fmtBytes(p.size))}</figcaption></figure>`).join('') || '<p class="quiet">없음</p>'}</div>
+        <div class="sign"><div>점검자 (서명)</div><div>확인자 (서명)</div><div>발행일 ${esc(new Date().toLocaleDateString('ko-KR'))}</div></div>
+        <p class="quiet" style="margin-top:16px">발행: <span class="brand">qoem</span> 차량 AI 진단 시스템</p>`;
+      // photos need the auth header, so load them as blobs
+      for (const p of s.photos) {
+        try {
+          const blob = await api(`/api/sessions/${encodeURIComponent(id)}/photos/${encodeURIComponent(p.id)}`);
+          const url = URL.createObjectURL(blob); blobUrls.push(url);
+          const img = $('photos').querySelector(`figure[data-pid="${p.id}"] img`);
+          if (img) { img.src = url; img.onclick = () => window.open(url, '_blank'); }
+        } catch {}
+      }
+    } catch (e) { $('report').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  }
+
+  async function deleteCurrent() {
+    const id = $('btnDelete').dataset.id;
+    if (!id || !confirm('이 진단(사진·결과 포함)을 서버에서 삭제합니다. 되돌릴 수 없습니다. 삭제할까요?')) return;
+    try { await api('/api/sessions/' + encodeURIComponent(id), { method: 'DELETE' }); location.hash = '#/list'; loadStorage(); }
+    catch (e) { alert(e.message); }
+  }
+
+  // ---------- routing ----------
+  function route() {
+    if (!key) return show('login');
+    const h = location.hash;
+    if (h.startsWith('#/s/')) return openDetail(decodeURIComponent(h.slice(4)));
+    show('list'); loadList(); loadStorage().catch(() => {});
+  }
+  window.addEventListener('hashchange', route);
+  $('btnLogin').onclick = login;
+  $('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
+  $('btnLogout').onclick = () => { logout(); location.hash = ''; };
+  $('btnList').onclick = () => { location.hash = '#/list'; if (location.hash === '#/list') route(); };
+  $('btnBack').onclick = () => { location.hash = '#/list'; };
+  $('btnSearch').onclick = () => loadList();
+  $('btnReset').onclick = () => { for (const id of ['fStatus', 'fQ', 'fFrom', 'fTo']) $(id).value = ''; loadList(); };
+  $('fQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadList(); });
+  $('btnMore').onclick = () => loadList(true);
+  $('btnPrint').onclick = () => window.print();
+  $('btnDelete').onclick = deleteCurrent;
+  $('btnRaw').onclick = () => $('raw').classList.toggle('hidden');
+  $('rows').addEventListener('click', (e) => {
+    const tr = e.target.closest('tr.row'); if (!tr) return;
+    location.hash = '#/s/' + encodeURIComponent(tr.dataset.id);
+  });
+  route();
+})();
+</script>
+</body>
+</html>

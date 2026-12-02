@@ -19,6 +19,8 @@
  *   Upload refuses with 507 only if evicting old sessions still cannot make room.
  */
 
+import ADMIN_HTML from './admin.html';
+
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8' };
 const STATUSES = new Set(['pending', 'processing', 'done', 'failed']);
 
@@ -51,8 +53,11 @@ async function route(request, env) {
 
   if (method === 'OPTIONS') return cors(new Response(null, { status: 204 }));
 
-  if (path === '/' || path === '/api/health') {
+  if (path === '/api/health') {
     return json({ ok: true, service: 'vehicle-diagnosis-api', time: new Date().toISOString() });
+  }
+  if (path === '/' || path === '/admin') {
+    return new Response(ADMIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   }
 
   // --- auth for everything under /api ---
@@ -128,6 +133,7 @@ function authenticate(request, env) {
   if (!key) return null;
   if (env.APP_API_KEY && safeEqual(key, env.APP_API_KEY)) return 'app';
   if (env.PC_API_KEY && safeEqual(key, env.PC_API_KEY)) return 'pc';
+  if (env.ADMIN_PASSWORD && safeEqual(key, env.ADMIN_PASSWORD)) return 'admin'; // admin page: can do everything
   return null;
 }
 
@@ -144,7 +150,7 @@ function safeEqual(a, b) {
 }
 
 function requireRole(role, allowed) {
-  return allowed.includes(role) ? null : json({ error: 'forbidden', message: `requires role: ${allowed.join('|')}` }, 403);
+  return role === 'admin' || allowed.includes(role) ? null : json({ error: 'forbidden', message: `requires role: ${allowed.join('|')}` }, 403);
 }
 
 // ---------- sessions ----------
@@ -168,26 +174,36 @@ async function createSession(request, env) {
 async function listSessions(url, env) {
   const status = url.searchParams.get('status');
   const limit = Math.min(parseInt(url.searchParams.get('limit') || '50', 10) || 50, 200);
+  const offset = Math.max(parseInt(url.searchParams.get('offset') || '0', 10) || 0, 0);
   const deviceId = url.searchParams.get('device_id');
+  const q = (url.searchParams.get('q') || '').trim();        // free-text search inside vehicle JSON (plate, model ...)
+  const from = url.searchParams.get('from');                  // YYYY-MM-DD inclusive
+  const to = url.searchParams.get('to');                      // YYYY-MM-DD inclusive
+  const order = url.searchParams.get('order') === 'desc' ? 'DESC' : 'ASC';
 
-  let sql = 'SELECT id, status, vehicle, device_id, created_at, updated_at FROM sessions';
+  let sql = 'SELECT s.id, s.status, s.vehicle, s.device_id, s.created_at, s.updated_at, ' +
+    '(SELECT COUNT(*) FROM photos p WHERE p.session_id = s.id) AS photo_count, ' +
+    'EXISTS(SELECT 1 FROM results r WHERE r.session_id = s.id) AS has_result FROM sessions s';
   const where = [];
   const binds = [];
+  if (q) { where.push('s.vehicle LIKE ?'); binds.push('%' + q.replace(/[%_]/g, '') + '%'); }
+  if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) { where.push('s.created_at >= ?'); binds.push(from + 'T00:00:00.000Z'); }
+  if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) { where.push('s.created_at <= ?'); binds.push(to + 'T23:59:59.999Z'); }
   if (status) {
     if (!STATUSES.has(status)) return json({ error: 'bad_request', message: 'invalid status' }, 400);
-    where.push('status = ?');
+    where.push('s.status = ?');
     binds.push(status);
   }
   if (deviceId) {
-    where.push('device_id = ?');
+    where.push('s.device_id = ?');
     binds.push(deviceId);
   }
   if (where.length) sql += ' WHERE ' + where.join(' AND ');
-  sql += ' ORDER BY created_at ASC LIMIT ?';
-  binds.push(limit);
+  sql += ` ORDER BY s.created_at ${order} LIMIT ? OFFSET ?`;
+  binds.push(limit, offset);
 
   const { results } = await env.DB.prepare(sql).bind(...binds).all();
-  return json({ sessions: results.map(rowToSession) });
+  return json({ sessions: results.map((r) => ({ ...rowToSession(r), photo_count: r.photo_count, has_result: !!r.has_result })) });
 }
 
 async function getSession(id, env, url) {
@@ -393,7 +409,13 @@ function storage(env) {
   throw new Error('no photo storage bound (PHOTOS r2 or PHOTOS_KV kv)');
 }
 
-// ---------- storage cap / retention ----------
+// ---------- storage cap (size-based, high/low water) ----------
+//
+// Policy: photos may use up to STORAGE_LIMIT_BYTES (the "high water" mark, auto = just under the
+// free tier). When an upload would cross it, the oldest sessions are deleted (finished ones first)
+// until usage is down to  limit - FREE_CHUNK_BYTES  (the "low water" mark, auto = one third of the
+// limit: e.g. 9 GB limit -> free ~3 GB -> back to ~6 GB). Nothing is deleted by age unless
+// RETENTION_DAYS / STALE_DAYS are set to a positive number.
 
 const GB = 1024 * 1024 * 1024;
 
@@ -404,6 +426,19 @@ function storageLimitBytes(env) {
   return env.PHOTOS ? 9 * GB : Math.floor(0.9 * GB);
 }
 
+function freeChunkBytes(env) {
+  const v = parseInt(env.FREE_CHUNK_BYTES || '', 10);
+  if (v > 0) return v;
+  return Math.floor(storageLimitBytes(env) / 3);
+}
+
+function lowWaterBytes(env) {
+  return Math.max(0, storageLimitBytes(env) - freeChunkBytes(env));
+}
+
+function retentionDays(env) { const v = parseInt(env.RETENTION_DAYS || '', 10); return v > 0 ? v : 0; } // 0 = off
+function staleDays(env) { const v = parseInt(env.STALE_DAYS || '', 10); return v > 0 ? v : 0; }         // 0 = off
+
 async function storageUsage(env) {
   const row = await env.DB.prepare('SELECT COUNT(*) AS photos, COALESCE(SUM(size),0) AS bytes FROM photos').first();
   const s = await env.DB.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(status='pending'),0) AS pending, COALESCE(SUM(status='processing'),0) AS processing, COALESCE(SUM(status='done'),0) AS done, COALESCE(SUM(status='failed'),0) AS failed FROM sessions").first();
@@ -413,6 +448,7 @@ async function storageUsage(env) {
 async function storageReport(env) {
   const u = await storageUsage(env);
   const limit = storageLimitBytes(env);
+  const oldest = await env.DB.prepare('SELECT MIN(created_at) AS t FROM sessions').first();
   return {
     backend: storage(env).kind,
     used_bytes: u.used_bytes,
@@ -420,73 +456,71 @@ async function storageReport(env) {
     limit_bytes: limit,
     limit_mb: +(limit / 1048576).toFixed(0),
     percent: +((u.used_bytes / limit) * 100).toFixed(1),
+    free_chunk_mb: +(freeChunkBytes(env) / 1048576).toFixed(0),
+    low_water_mb: +(lowWaterBytes(env) / 1048576).toFixed(0),
     photo_count: u.photo_count,
     sessions: u.sessions,
+    oldest_session: oldest?.t ?? null,
     retention_days: retentionDays(env),
     stale_days: staleDays(env),
     max_photo_bytes: parseInt(env.MAX_PHOTO_BYTES || '20971520', 10),
   };
 }
 
-function retentionDays(env) { return Math.max(1, parseInt(env.RETENTION_DAYS || '30', 10) || 30); }
-function staleDays(env) { return Math.max(1, parseInt(env.STALE_DAYS || '90', 10) || 90); }
+// Delete oldest sessions (finished first, then any) until used <= target. Never touches keepId.
+async function evictDownTo(env, target, keepId) {
+  let { used_bytes: used } = await storageUsage(env);
+  let evicted = 0, freed = 0;
+  for (const phase of ["status IN ('done','failed')", '1=1']) {
+    while (used > target) {
+      const victim = await env.DB.prepare(
+        `SELECT s.id FROM sessions s WHERE ${phase} AND s.id <> ?
+           AND EXISTS (SELECT 1 FROM photos p WHERE p.session_id = s.id)
+         ORDER BY s.created_at ASC LIMIT 1`
+      ).bind(keepId || '').first();
+      if (!victim) break;
+      const f = await removeSessions(env, [victim.id]);
+      used -= f; freed += f; evicted++;
+    }
+    if (used <= target) break;
+  }
+  return { used, evicted, freed };
+}
 
-// Make room for `needed` bytes. Evicts oldest done/failed sessions first, then oldest of any status.
-// Returns true if there is room afterwards.
+// Make room for `needed` bytes. Returns true if there is room afterwards.
 async function ensureSpace(env, needed, keepId) {
   const limit = storageLimitBytes(env);
   let { used_bytes: used } = await storageUsage(env);
   if (used + needed <= limit) return true;
-
-  for (const phase of ["status IN ('done','failed')", '1=1']) {
-    while (used + needed > limit) {
-      const victim = await env.DB.prepare(
-        `SELECT s.id FROM sessions s WHERE ${phase} AND s.id <> ?
-           AND EXISTS (SELECT 1 FROM photos p WHERE p.session_id = s.id)
-         ORDER BY s.updated_at ASC LIMIT 1`
-      ).bind(keepId || '').first();
-      if (!victim) break;
-      used -= await removeSessions(env, [victim.id]);
-    }
-    if (used + needed <= limit) return true;
-  }
-  return false;
+  // crossing the high-water mark: free a whole chunk so this does not run on every upload
+  const r = await evictDownTo(env, Math.max(0, lowWaterBytes(env) - needed), keepId);
+  return r.used + needed <= limit;
 }
 
 async function cleanup(env) {
   const now = Date.now();
-  const retCut = new Date(now - retentionDays(env) * 86400e3).toISOString();
-  const staleCut = new Date(now - staleDays(env) * 86400e3).toISOString();
-
-  const expired = await env.DB.prepare(
-    "SELECT id FROM sessions WHERE status IN ('done','failed') AND updated_at < ?"
-  ).bind(retCut).all();
-  const stale = await env.DB.prepare(
-    "SELECT id FROM sessions WHERE status IN ('pending','processing') AND updated_at < ?"
-  ).bind(staleCut).all();
-
-  const ids = [...expired.results, ...stale.results].map((r) => r.id);
-  const freed = await removeSessions(env, ids);
-
-  // still over cap? evict until under
-  let evicted = 0;
-  const limit = storageLimitBytes(env);
-  let { used_bytes: used } = await storageUsage(env);
-  while (used > limit) {
-    const victim = await env.DB.prepare(
-      `SELECT s.id FROM sessions s WHERE EXISTS (SELECT 1 FROM photos p WHERE p.session_id = s.id)
-       ORDER BY (s.status IN ('done','failed')) DESC, s.updated_at ASC LIMIT 1`
-    ).first();
-    if (!victim) break;
-    used -= await removeSessions(env, [victim.id]);
-    evicted++;
+  let expired = { results: [] }, stale = { results: [] };
+  if (retentionDays(env) > 0) {
+    const cut = new Date(now - retentionDays(env) * 86400e3).toISOString();
+    expired = await env.DB.prepare("SELECT id FROM sessions WHERE status IN ('done','failed') AND updated_at < ?").bind(cut).all();
   }
+  if (staleDays(env) > 0) {
+    const cut = new Date(now - staleDays(env) * 86400e3).toISOString();
+    stale = await env.DB.prepare("SELECT id FROM sessions WHERE status IN ('pending','processing') AND updated_at < ?").bind(cut).all();
+  }
+  const ids = [...expired.results, ...stale.results].map((r) => r.id);
+  const freedByAge = await removeSessions(env, ids);
+
+  // over the high-water mark? bring usage down to the low-water mark
+  let ev = { evicted: 0, freed: 0 };
+  const { used_bytes: used } = await storageUsage(env);
+  if (used > storageLimitBytes(env)) ev = await evictDownTo(env, lowWaterBytes(env), null);
 
   return {
     deleted_expired: expired.results.length,
     deleted_stale: stale.results.length,
-    evicted_for_space: evicted,
-    freed_bytes: freed,
+    evicted_for_space: ev.evicted,
+    freed_bytes: freedByAge + ev.freed,
     after: await storageReport(env),
   };
 }

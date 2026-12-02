@@ -13,7 +13,7 @@
 
 | 구성요소 | 역할 |
 |---|---|
-| Workers | REST API (`src/index.js`) |
+| Workers | REST API (`src/index.js`) + 관리 페이지 (`src/admin.html`, `/admin`) |
 | D1 | 세션 / 사진 메타 / 진단결과 테이블 (`migrations/`) |
 | R2 **또는** KV | 사진 원본 파일 저장. 현재는 **Workers KV**(`PHOTOS_KV`, 파일당 25MB) 사용. R2 활성화 후 전환 가능 (아래 참고) |
 
@@ -70,19 +70,24 @@ Base URL (운영 중): **`https://vehicle-diagnosis-api.sysy019.workers.dev`**
 }
 ```
 
+### 관리 페이지 (비밀번호 로그인)
+
+`https://vehicle-diagnosis-api.sysy019.workers.dev/admin` 에서 관리자 비밀번호(`ADMIN_PASSWORD` 시크릿)로 로그인하면 진단 리스트(상태·차량번호·기간 검색), 성적서(차량 정보, 접수 데이터, 진단 결과, 사진), 인쇄/PDF 저장, 삭제, 저장 용량 현황을 볼 수 있습니다. 관리자 비밀번호는 API 키 자리에 넣으면 앱·PC 권한을 모두 가집니다 (`X-API-Key: <ADMIN_PASSWORD>`). 비밀번호 변경: `wrangler secret put ADMIN_PASSWORD`.
+
 ### 저장 용량 관리 (무료 한도 안에서 자동 운영)
 
 | Method | Path | 설명 |
 |---|---|---|
-| `GET` | `/api/storage` | 현재 사용량·한도·세션 통계 (`used_mb`, `limit_mb`, `percent` ...) |
+| `GET` | `/api/storage` | 현재 사용량·한도·세션 통계 (`used_mb`, `limit_mb`, `percent`, `low_water_mb` ...) |
 | `POST` | `/api/storage/cleanup` | 정리 즉시 실행 (매일 12:00 KST 자동 실행되는 것과 동일) |
 
-서버가 스스로 무료 한도를 넘지 않게 관리합니다.
+**정책은 용량 기준입니다. 날짜가 지났다고 지우지 않습니다.**
 
-- **한도**: `STORAGE_LIMIT_BYTES`. 비워 두면 자동 (KV 사용 시 0.9GB, R2 사용 시 9GB).
-- **업로드 시**: 한도를 넘을 것 같으면 **완료(done/failed)된 세션 중 가장 오래된 것부터** 사진째 자동 삭제해 공간 확보. 그래도 부족하면 대기 중 세션도 삭제. 그래도 안 되면 업로드를 **507 storage_full**로 거부 (지금 업로드 중인 세션은 절대 삭제 안 함).
-- **매일 정리 (Cron)**: 완료 후 `RETENTION_DAYS`(기본 30일) 지난 세션 삭제, `STALE_DAYS`(기본 90일) 넘게 방치된 대기 세션 삭제, 그래도 한도 초과면 오래된 것부터 삭제.
-- 앱은 리포트를 받은 뒤 `DELETE /api/sessions/:id`를 호출해 주면 공간이 가장 깔끔하게 유지됩니다.
+- **한도(high water)**: `STORAGE_LIMIT_BYTES`. 비워 두면 자동 (KV 0.9GB, R2 9GB).
+- **한도를 넘으면**: 가장 오래된 세션부터(완료된 것 먼저, 그다음 대기 중인 것) 사진째 삭제해 `한도 - FREE_CHUNK_BYTES` 까지 내립니다. `FREE_CHUNK_BYTES` 를 비워 두면 한도의 1/3 → **R2 9GB 기준 약 3GB 비워 6GB로**, KV 0.9GB 기준 약 0.3GB 비움.
+- **업로드 시**: 한도를 넘을 것 같으면 위 정리를 먼저 하고 저장. 그래도 공간이 없으면 `507 storage_full` (지금 업로드 중인 세션은 절대 삭제 안 함).
+- **매일 정리 (Cron)**: 한도 초과 여부를 확인해 같은 방식으로 정리. `RETENTION_DAYS`, `STALE_DAYS` 에 숫자를 넣으면 날짜 기준 삭제도 추가로 동작 (기본은 꺼짐).
+- 앱이 리포트를 받은 뒤 `DELETE /api/sessions/:id` 를 호출하면 공간이 더 오래 유지됩니다.
 - 앱에서 사진을 업로드 전에 **리사이즈(긴 변 1600px, JPEG 품질 80 정도, 장당 200~400KB)** 하면 1GB로도 수천 건을 보관할 수 있습니다.
 
 ### 세션 상태
@@ -138,6 +143,7 @@ npx wrangler kv namespace create PHOTOS_KV    # id 를 wrangler.jsonc 에 기입
 npm run db:migrate:remote
 npx wrangler secret put APP_API_KEY
 npx wrangler secret put PC_API_KEY
+npx wrangler secret put ADMIN_PASSWORD   # 관리 페이지 비밀번호
 ```
 
 ### 사진 저장소를 R2로 전환하기
