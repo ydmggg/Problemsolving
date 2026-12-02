@@ -1,0 +1,16 @@
+{
+  "name": "vehicle-diagnosis-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cloudflare Workers API: app uploads vehicle data + photos, PC downloads them, runs AI, uploads diagnosis result, app fetches report",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply vehicle-diagnosis-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply vehicle-diagnosis-db --remote",
+    "tail": "wrangler tail"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
