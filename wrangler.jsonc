@@ -22,7 +22,12 @@
   "kv_namespaces": [
     { "binding": "PHOTOS_KV", "id": "b020e3550e7d4e58bac956b444d03542" }
   ],
+  // Daily cleanup at 03:00 UTC (12:00 KST): retention + storage-cap eviction
+  "triggers": { "crons": ["0 3 * * *"] },
   "vars": {
-    "MAX_PHOTO_BYTES": "20971520"
+    "MAX_PHOTO_BYTES": "20971520",   // one photo max 20 MB (KV hard limit is 25 MB)
+    "STORAGE_LIMIT_BYTES": "",       // "" = auto: 9 GB with R2, 0.9 GB with KV. Set a number to override.
+    "RETENTION_DAYS": "30",          // done/failed sessions older than this are deleted
+    "STALE_DAYS": "90"               // pending/processing sessions older than this are deleted
   }
 }

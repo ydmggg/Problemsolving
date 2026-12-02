@@ -12,6 +12,11 @@
  *   8. App    -> GET  /api/sessions/:id/result      (report)                     [APP key / PC key]
  *
  * Auth: header  X-API-Key: <APP_API_KEY | PC_API_KEY>   (set via `wrangler secret put`)
+ *
+ * Storage cap (stay inside the free tier):
+ *   GET  /api/storage          usage, limit, retention settings
+ *   POST /api/storage/cleanup  run retention + eviction now (also runs daily via cron)
+ *   Upload refuses with 507 only if evicting old sessions still cannot make room.
  */
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8' };
@@ -25,6 +30,15 @@ export default {
       console.error('unhandled', err);
       return json({ error: 'internal_error', message: String(err?.message || err) }, 500);
     }
+  },
+
+  // Daily cleanup (see "triggers.crons" in wrangler.jsonc):
+  //  1) delete done/failed sessions older than RETENTION_DAYS
+  //  2) delete pending/processing sessions older than STALE_DAYS (abandoned)
+  //  3) if still over the storage cap, evict oldest sessions until under it
+  async scheduled(event, env, ctx) {
+    const report = await cleanup(env);
+    console.log('cleanup', JSON.stringify(report));
   },
 };
 
@@ -46,6 +60,14 @@ async function route(request, env) {
   if (!role) return json({ error: 'unauthorized', message: 'missing or invalid X-API-Key' }, 401);
 
   const seg = path.split('/').filter(Boolean); // e.g. ['api','sessions',':id','photos',':pid']
+
+  // /api/storage  -> usage + limits ; POST /api/storage/cleanup -> run cleanup now
+  if (seg[0] === 'api' && seg[1] === 'storage') {
+    if (seg.length === 2 && method === 'GET') return json(await storageReport(env));
+    if (seg.length === 3 && seg[2] === 'cleanup' && method === 'POST') return json(await cleanup(env));
+    return methodNotAllowed();
+  }
+
   if (seg[0] !== 'api' || seg[1] !== 'sessions') return json({ error: 'not_found' }, 404);
 
   // /api/sessions
@@ -189,14 +211,26 @@ async function getSession(id, env, url) {
 }
 
 async function deleteSession(id, env) {
-  const photos = await env.DB.prepare('SELECT r2_key FROM photos WHERE session_id = ?').bind(id).all();
-  await storage(env).remove(photos.results.map((p) => p.r2_key));
-  await env.DB.batch([
-    env.DB.prepare('DELETE FROM results WHERE session_id = ?').bind(id),
-    env.DB.prepare('DELETE FROM photos WHERE session_id = ?').bind(id),
-    env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(id),
-  ]);
-  return json({ ok: true });
+  const row = await env.DB.prepare('SELECT id FROM sessions WHERE id = ?').bind(id).first();
+  if (!row) return json({ error: 'not_found' }, 404);
+  const freed = await removeSessions(env, [id]);
+  return json({ ok: true, freed_bytes: freed });
+}
+
+// Delete sessions + their photos (storage objects and rows). Returns bytes freed.
+async function removeSessions(env, ids) {
+  let freed = 0;
+  for (const id of ids) {
+    const photos = await env.DB.prepare('SELECT r2_key, size FROM photos WHERE session_id = ?').bind(id).all();
+    await storage(env).remove(photos.results.map((p) => p.r2_key));
+    freed += photos.results.reduce((a, p) => a + (p.size || 0), 0);
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM results WHERE session_id = ?').bind(id),
+      env.DB.prepare('DELETE FROM photos WHERE session_id = ?').bind(id),
+      env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(id),
+    ]);
+  }
+  return freed;
 }
 
 async function claimSession(id, request, env) {
@@ -249,6 +283,14 @@ async function uploadPhoto(request, id, env) {
 
   if (!bytes.byteLength) return json({ error: 'bad_request', message: 'empty body' }, 400);
   if (bytes.byteLength > max) return json({ error: 'too_large', message: `max ${max} bytes` }, 413);
+
+  // Storage cap: stay under the free tier. Evict oldest finished sessions first; if that is
+  // not enough, refuse the upload rather than exceed the limit.
+  const ok = await ensureSpace(env, bytes.byteLength, id);
+  if (!ok) {
+    const r = await storageReport(env);
+    return json({ error: 'storage_full', message: `storage cap reached (${r.used_bytes}/${r.limit_bytes} bytes); delete old sessions`, storage: r }, 507);
+  }
 
   const photoId = crypto.randomUUID();
   const ext = (filename.match(/\.[a-z0-9]{2,5}$/i) || [''])[0].toLowerCase();
@@ -349,6 +391,104 @@ function storage(env) {
     };
   }
   throw new Error('no photo storage bound (PHOTOS r2 or PHOTOS_KV kv)');
+}
+
+// ---------- storage cap / retention ----------
+
+const GB = 1024 * 1024 * 1024;
+
+function storageLimitBytes(env) {
+  const v = parseInt(env.STORAGE_LIMIT_BYTES || '', 10);
+  if (v > 0) return v;
+  // defaults: a bit under each free tier (R2 10 GB, KV 1 GB)
+  return env.PHOTOS ? 9 * GB : Math.floor(0.9 * GB);
+}
+
+async function storageUsage(env) {
+  const row = await env.DB.prepare('SELECT COUNT(*) AS photos, COALESCE(SUM(size),0) AS bytes FROM photos').first();
+  const s = await env.DB.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(status='pending'),0) AS pending, COALESCE(SUM(status='processing'),0) AS processing, COALESCE(SUM(status='done'),0) AS done, COALESCE(SUM(status='failed'),0) AS failed FROM sessions").first();
+  return { used_bytes: row.bytes, photo_count: row.photos, sessions: s };
+}
+
+async function storageReport(env) {
+  const u = await storageUsage(env);
+  const limit = storageLimitBytes(env);
+  return {
+    backend: storage(env).kind,
+    used_bytes: u.used_bytes,
+    used_mb: +(u.used_bytes / 1048576).toFixed(2),
+    limit_bytes: limit,
+    limit_mb: +(limit / 1048576).toFixed(0),
+    percent: +((u.used_bytes / limit) * 100).toFixed(1),
+    photo_count: u.photo_count,
+    sessions: u.sessions,
+    retention_days: retentionDays(env),
+    stale_days: staleDays(env),
+    max_photo_bytes: parseInt(env.MAX_PHOTO_BYTES || '20971520', 10),
+  };
+}
+
+function retentionDays(env) { return Math.max(1, parseInt(env.RETENTION_DAYS || '30', 10) || 30); }
+function staleDays(env) { return Math.max(1, parseInt(env.STALE_DAYS || '90', 10) || 90); }
+
+// Make room for `needed` bytes. Evicts oldest done/failed sessions first, then oldest of any status.
+// Returns true if there is room afterwards.
+async function ensureSpace(env, needed, keepId) {
+  const limit = storageLimitBytes(env);
+  let { used_bytes: used } = await storageUsage(env);
+  if (used + needed <= limit) return true;
+
+  for (const phase of ["status IN ('done','failed')", '1=1']) {
+    while (used + needed > limit) {
+      const victim = await env.DB.prepare(
+        `SELECT s.id FROM sessions s WHERE ${phase} AND s.id <> ?
+           AND EXISTS (SELECT 1 FROM photos p WHERE p.session_id = s.id)
+         ORDER BY s.updated_at ASC LIMIT 1`
+      ).bind(keepId || '').first();
+      if (!victim) break;
+      used -= await removeSessions(env, [victim.id]);
+    }
+    if (used + needed <= limit) return true;
+  }
+  return false;
+}
+
+async function cleanup(env) {
+  const now = Date.now();
+  const retCut = new Date(now - retentionDays(env) * 86400e3).toISOString();
+  const staleCut = new Date(now - staleDays(env) * 86400e3).toISOString();
+
+  const expired = await env.DB.prepare(
+    "SELECT id FROM sessions WHERE status IN ('done','failed') AND updated_at < ?"
+  ).bind(retCut).all();
+  const stale = await env.DB.prepare(
+    "SELECT id FROM sessions WHERE status IN ('pending','processing') AND updated_at < ?"
+  ).bind(staleCut).all();
+
+  const ids = [...expired.results, ...stale.results].map((r) => r.id);
+  const freed = await removeSessions(env, ids);
+
+  // still over cap? evict until under
+  let evicted = 0;
+  const limit = storageLimitBytes(env);
+  let { used_bytes: used } = await storageUsage(env);
+  while (used > limit) {
+    const victim = await env.DB.prepare(
+      `SELECT s.id FROM sessions s WHERE EXISTS (SELECT 1 FROM photos p WHERE p.session_id = s.id)
+       ORDER BY (s.status IN ('done','failed')) DESC, s.updated_at ASC LIMIT 1`
+    ).first();
+    if (!victim) break;
+    used -= await removeSessions(env, [victim.id]);
+    evicted++;
+  }
+
+  return {
+    deleted_expired: expired.results.length,
+    deleted_stale: stale.results.length,
+    evicted_for_space: evicted,
+    freed_bytes: freed,
+    after: await storageReport(env),
+  };
 }
 
 // ---------- helpers ----------
