@@ -10,7 +10,7 @@
   <!-- app -->
   <rect x="24" y="70" width="176" height="216" rx="8" fill="none" stroke="#6b7280" stroke-width="1.25"/>
   <text x="112" y="94" text-anchor="middle" font-size="13" font-weight="600" fill="#111827">모바일 앱</text>
-  <text x="36" y="118" fill="#111827">① 차량정보·데이터 전송</text>
+  <text x="36" y="118" fill="#111827">① 배터리정보·측정데이터 전송</text>
   <text x="36" y="138" fill="#111827">② 사진 업로드 (1장씩)</text>
   <text x="36" y="158" fill="#111827">⑦ 리포트 조회·표시</text>
   <text x="36" y="178" fill="#111827">⑧ 완료 후 세션 삭제</text>
@@ -41,7 +41,7 @@
   <text x="572" y="118" fill="#111827">③ 대기 세션 폴링</text>
   <text x="572" y="138" fill="#111827">④ claim (선점)</text>
   <text x="572" y="158" fill="#111827">⑤ 사진 받아 AI 진단</text>
-  <text x="572" y="178" fill="#111827">⑥ 결과 업로드</text>
+  <text x="572" y="178" fill="#111827">⑥ 결과·AI 의견 업로드</text>
   <text x="572" y="266" fill="#6b7280">담당: PC 개발자</text>
 
   <!-- flows -->

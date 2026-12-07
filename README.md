@@ -1,9 +1,9 @@
-# 차량 AI 진단 서버 (Cloudflare Workers + D1 + R2)
+# 폐배터리 AI 진단 서버 (Cloudflare Workers + D1 + KV/R2)
 
-앱 → 서버 → PC(AI) → 서버 → 앱 흐름을 처리하는 REST API 서버입니다.
+앱 → 서버 → PC(AI) → 서버 → 앱 흐름을 처리하는 REST API 서버입니다. 앱이 폐배터리 측정 데이터(셀 전압, 팩 전압, 온도, 충·방전 누적량, SOC, SOH)와 사진을 올리면 PC가 AI 진단을 돌려 결과와 AI 의견을 올리고, 앱과 관리 페이지에서 성적서를 봅니다.
 
 ```
-[앱]  ──① 차량정보+데이터 POST──▶ ┌───────────────┐
+[앱]  ──① 배터리정보+측정데이터 POST▶ ┌───────────────┐
 [앱]  ──② 사진 업로드 ────────▶ │ Cloudflare     │ ◀── ③ pending 세션 조회 ── [PC]
                                │ Workers (API)  │ ──▶ ④ 세션+사진 다운로드 ──▶ [PC]
                                │ D1 (DB)        │ ◀── ⑤ claim (processing)── [PC]  AI 실행
@@ -38,7 +38,7 @@ Base URL (운영 중): **`https://vehicle-diagnosis-api.sysy019.workers.dev`**
 
 | Method | Path | 설명 |
 |---|---|---|
-| `POST` | `/api/sessions` | 진단 세션 생성. body: `{"vehicle":{...}, "data":{...}, "device_id":"..."}` → `{"id":"<uuid>","status":"pending"}` |
+| `POST` | `/api/sessions` | 진단 세션 생성. body: `{"vehicle":{...}, "data":{...}, "device_id":"..."}` → `{"id":"<uuid>","status":"pending"}`. 필드 구조는 아래 **데이터 형식** 참고 |
 | `POST` | `/api/sessions/:id/photos` | 사진 1장 업로드. multipart `file` 필드 **또는** raw body(`Content-Type: image/jpeg`, `X-Filename: a.jpg`) |
 | `GET` | `/api/sessions/:id` | 세션 전체 (vehicle, data, photos[], result) |
 | `GET` | `/api/sessions/:id/result` | 진단 리포트. 아직 없으면 `202` + `result:null` |
@@ -56,23 +56,48 @@ Base URL (운영 중): **`https://vehicle-diagnosis-api.sysy019.workers.dev`**
 | `POST` | `/api/sessions/:id/result` | 진단 결과 저장. body: `{"worker_id":"pc-01","result":{...자유 JSON...}}` → 세션 `done` |
 | `POST` | `/api/sessions/:id/status` | `{"status":"failed"}` 등 상태 변경 |
 
-`result` 안의 JSON 구조는 자유입니다. 예:
+### 데이터 형식 (앱 ↔ PC 합의 사항)
+
+서버는 `vehicle`, `data`, `result` JSON을 그대로 저장해 돌려줍니다. 관리 페이지 성적서는 아래 필드 이름을 인식해 한글로 표시하고, 모르는 필드는 그대로 "기타"에 보여줍니다.
+
+**`vehicle` (배터리·차량 정보)** — `model`, `year`, `maker`, `battery_model`, `battery_type`, `capacity_kwh`, `cell_count`, `vin`, `note`. 차량번호(`plate`)와 주행거리(`mileage`)는 성적서에 표시하지 않습니다.
+
+**`data` (배터리 측정 데이터, 앱 → 서버)**
+
+| 필드 | 뜻 | 단위 | 비고 |
+|---|---|---|---|
+| `cell_voltages` | 셀 전압 배열 | V | 차종마다 셀 수 다름 (최대 200개). 배열 순서 = 셀 번호 |
+| `pack_voltage` | 팩 전압 | V | |
+| `temperature` | 온도 | ℃ | 모듈별이면 `temperatures: [..]` 배열도 가능 |
+| `charge_ah` | 충전 누적량 | Ah | kWh 단위면 `charge_kwh` |
+| `discharge_ah` | 방전 누적량 | Ah | kWh 단위면 `discharge_kwh` |
+| `soc` | SOC (충전 상태) | % | |
+| `soh` | SOH (건강 상태) | % | |
+| `cycle_count` | 충방전 사이클 | 회 | 선택 |
+| `measured_at` | 측정 시각 | ISO 8601 | 선택 |
+
+**`result` (진단 결과, PC → 서버)** — `summary`(한 줄 요약), `severity`(`high`/`medium`/`low`), `confidence`(0~1), `grade`(재사용 등급), `items`(세부 판정 표, 객체 배열), **`ai_opinion`(AI 의견, 여러 줄 텍스트)**. 예:
 
 ```json
 {
   "worker_id": "pc-01",
   "result": {
-    "summary": "실린더1 실화 의심",
-    "severity": "high",
-    "items": [{ "code": "P0301", "part": "점화코일", "action": "교체" }],
-    "confidence": 0.91
+    "summary": "셀 #58 전압 저하 (0.11V 편차), 재사용 가능 등급 B",
+    "severity": "medium",
+    "confidence": 0.93,
+    "grade": "B",
+    "items": [
+      { "항목": "셀 전압 편차", "측정": "0.11 V", "기준": "0.05 V 이하", "판정": "주의" },
+      { "항목": "SOH", "측정": "91.2 %", "기준": "80 % 이상", "판정": "양호" }
+    ],
+    "ai_opinion": "셀 #58의 전압이 평균 대비 0.11V 낮아 해당 셀의 열화가 의심됩니다. ... 재사용 등급은 B로 판정합니다."
   }
 }
 ```
 
 ### 관리 페이지 (비밀번호 로그인)
 
-`https://vehicle-diagnosis-api.sysy019.workers.dev/admin` 에서 관리자 비밀번호(`ADMIN_PASSWORD` 시크릿)로 로그인하면 진단 리스트(상태·차량번호·기간 검색), 성적서(차량 정보, 접수 데이터, 진단 결과, 사진), 인쇄/PDF 저장, 삭제, 저장 용량 현황을 볼 수 있습니다. 관리자 비밀번호는 API 키 자리에 넣으면 앱·PC 권한을 모두 가집니다 (`X-API-Key: <ADMIN_PASSWORD>`). 비밀번호 변경: `wrangler secret put ADMIN_PASSWORD`.
+`https://vehicle-diagnosis-api.sysy019.workers.dev/admin` 에서 관리자 비밀번호(`ADMIN_PASSWORD` 시크릿)로 로그인하면 진단 리스트(상태·모델·기간 검색), 성적서(배터리 정보, 측정 데이터와 셀 전압 그리드(최고·최저·편차 강조), 진단 결과, AI 의견, 사진), 인쇄/PDF 저장, 삭제, 저장 용량 현황을 볼 수 있습니다. 관리자 비밀번호는 API 키 자리에 넣으면 앱·PC 권한을 모두 가집니다 (`X-API-Key: <ADMIN_PASSWORD>`). 비밀번호 변경: `wrangler secret put ADMIN_PASSWORD`.
 
 ### 저장 용량 관리 (무료 한도 안에서 자동 운영)
 
@@ -103,7 +128,7 @@ PC="X-API-Key: <PC_API_KEY>"
 
 # 앱: 세션 생성
 curl -H "$APP" -H "content-type: application/json" \
-  -d '{"vehicle":{"plate":"12가3456","model":"Sonata"},"data":{"obd":{"P0301":"misfire"}},"device_id":"phone-01"}' \
+  -d '{"vehicle":{"model":"IONIQ 5","year":2022,"battery_model":"E-GMP 72.6kWh","cell_count":180},"data":{"cell_voltages":[3.71,3.70,3.72],"pack_voltage":668.1,"temperature":27.4,"charge_ah":18420.5,"discharge_ah":17988.2,"soc":78.5,"soh":91.2},"device_id":"phone-01"}' \
   $API/api/sessions
 # → {"id":"<ID>", ...}
 
@@ -117,7 +142,7 @@ curl -H "$PC" -o engine.jpg $API/api/sessions/<ID>/photos/<PHOTO_ID>
 
 # PC: 결과 업로드
 curl -H "$PC" -H "content-type: application/json" \
-  -d '{"worker_id":"pc-01","result":{"summary":"...","items":[]}}' \
+  -d '{"worker_id":"pc-01","result":{"summary":"...","severity":"medium","grade":"B","items":[],"ai_opinion":"..."}}' \
   $API/api/sessions/<ID>/result
 
 # 앱: 리포트 조회

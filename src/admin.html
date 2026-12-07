@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>qoem 차량 AI 진단 관리</title>
+<title>qoem 배터리 AI 진단 관리</title>
 <style>
   :root { --ink:#1a1a1a; --quiet:#6b7280; --line:#e5e7eb; --bg:#f6f7f9; --card:#fff; --accent:#2563eb; --bad:#dc2626; --warn:#d97706; --good:#16a34a; }
   * { box-sizing:border-box; }
@@ -41,6 +41,12 @@
   .summary { font-size:17px; font-weight:600; margin:4px 0; }
   .sign { display:flex; gap:40px; margin-top:28px; }
   .sign div { flex:1; border-top:1px solid var(--ink); padding-top:6px; }
+  .cells { display:grid; grid-template-columns:repeat(auto-fill, minmax(64px, 1fr)); gap:4px; margin-top:8px; }
+  .cell { border:1px solid var(--line); border-radius:6px; padding:3px 6px; font-size:12px; text-align:right; background:#fafafa; font-variant-numeric:tabular-nums; }
+  .cell span { float:left; color:var(--quiet); font-size:10.5px; }
+  .cell.c-max { border-color:#fca5a5; background:#fef2f2; } .cell.c-min { border-color:#93c5fd; background:#eff6ff; }
+  .opinion { border:1px solid var(--line); border-radius:8px; padding:12px 14px; min-height:90px; white-space:pre-wrap; line-height:1.7; background:#fafafa; }
+  .opinion.empty { background:repeating-linear-gradient(#fff 0 27px, var(--line) 27px 28px); min-height:112px; }
   .login { max-width:360px; margin:80px auto; }
   .login input { width:100%; margin:8px 0 12px; }
   .err { color:var(--bad); font-size:13px; min-height:18px; }
@@ -51,12 +57,13 @@
     body { background:#fff; } header, .toolbar, .filters, .no-print { display:none !important; }
     main { max-width:none; margin:0; padding:0; } .card { border:none; padding:0; }
     .photos img { height:180px; cursor:default; } a { color:inherit; text-decoration:none; }
+    .cells { grid-template-columns:repeat(10, 1fr); } .cell { -webkit-print-color-adjust:exact; print-color-adjust:exact; }
   }
 </style>
 </head>
 <body>
 <header>
-  <h1><svg class="logo" viewBox="0 0 120 40" width="90" height="30" aria-label="qoem" role="img"><text x="2" y="31" font-family="Arial Rounded MT Bold, Nunito, Arial, sans-serif" font-size="34" font-weight="700" fill="#2fb34a" letter-spacing="-1">qoem</text><path d="M104 7c5-3 10-2 13 1-3 4-8 5-13 3 0-1 0-3 0-4z" fill="#8ad24d"/></svg><span>차량 AI 진단 관리</span></h1>
+  <h1><svg class="logo" viewBox="0 0 120 40" width="90" height="30" aria-label="qoem" role="img"><text x="2" y="31" font-family="Arial Rounded MT Bold, Nunito, Arial, sans-serif" font-size="34" font-weight="700" fill="#2fb34a" letter-spacing="-1">qoem</text><path d="M104 7c5-3 10-2 13 1-3 4-8 5-13 3 0-1 0-3 0-4z" fill="#8ad24d"/></svg><span>배터리 AI 진단 관리</span></h1>
   <span id="storage" class="quiet"></span>
   <span class="grow"></span>
   <button id="btnList" class="no-print">목록</button>
@@ -82,14 +89,14 @@
           <option value="done">완료</option>
           <option value="failed">실패</option>
         </select>
-        <input id="fQ" placeholder="차량번호 / 모델 검색" style="width:200px">
+        <input id="fQ" placeholder="모델 검색" style="width:200px">
         <input id="fFrom" type="date"> ~ <input id="fTo" type="date">
         <button id="btnSearch" class="primary">검색</button>
         <button id="btnReset">초기화</button>
         <span id="listInfo" class="quiet"></span>
       </div>
       <table>
-        <thead><tr><th class="no-print"><input type="checkbox" id="chkAll" title="전체 선택"></th><th>접수일시</th><th>차량번호</th><th>모델</th><th>연식</th><th>상태</th><th>사진</th><th>성적서</th><th class="no-print"></th></tr></thead>
+        <thead><tr><th class="no-print"><input type="checkbox" id="chkAll" title="전체 선택"></th><th>접수일시</th><th>모델</th><th>연식</th><th>상태</th><th>사진</th><th>성적서</th><th class="no-print"></th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
       <div class="toolbar" style="margin-top:12px"><button id="btnMore">더 보기</button><span class="grow" style="flex:1"></span><button id="btnBulkDelete" class="danger" disabled>선택 삭제</button></div>
@@ -114,7 +121,19 @@
   const KEY = 'vd_admin_key';
   const STATUS = { pending: '대기', processing: '처리중', done: '완료', failed: '실패' };
   const SEV = { high: '심각', medium: '주의', low: '양호', critical: '심각', warning: '주의', ok: '양호', normal: '양호' };
-  const VEH = { plate: '차량번호', model: '모델', year: '연식', mileage: '주행거리', vin: '차대번호', maker: '제조사', brand: '제조사', owner: '소유자', phone: '연락처', fuel: '연료', color: '색상' };
+  const VEH = { model: '모델', year: '연식', vin: '차대번호', maker: '제조사', brand: '제조사', owner: '소유자', phone: '연락처', battery_model: '배터리 모델', battery_type: '배터리 종류', capacity_kwh: '정격 용량 (kWh)', capacity: '정격 용량', cell_count: '셀 수', note: '비고' };
+  const VEH_HIDE = new Set(['plate', 'mileage', 'odometer', 'km']);   // 성적서에 표시하지 않는 항목
+  // 폐배터리 접수 데이터 (앱 -> 서버 data 필드)
+  const BAT = [
+    ['pack_voltage', '팩 전압', 'V'], ['temperature', '온도', '℃'], ['temp', '온도', '℃'],
+    ['charge_ah', '충전 누적량', 'Ah'], ['charge_kwh', '충전 누적량', 'kWh'], ['charge_total', '충전 누적량', ''],
+    ['discharge_ah', '방전 누적량', 'Ah'], ['discharge_kwh', '방전 누적량', 'kWh'], ['discharge_total', '방전 누적량', ''],
+    ['soc', 'SOC (충전 상태)', '%'], ['soh', 'SOH (건강 상태)', '%'],
+    ['cycle_count', '충방전 사이클', '회'], ['measured_at', '측정 시각', ''],
+  ];
+  const CELL_KEYS = ['cell_voltages', 'cells', 'cell_voltage'];
+  const OPINION_KEYS = ['ai_opinion', 'opinion', 'comment', 'ai_comment'];
+  const RES = { items: '세부 판정', grade: '재사용 등급', reuse_grade: '재사용 등급', findings: '세부 판정', recommendation: '권고 사항', defects: '이상 항목', model_version: 'AI 모델 버전' };
   let key = localStorage.getItem(KEY) || '';
   let offset = 0, pageSize = 50;
   const blobUrls = [];
@@ -149,7 +168,7 @@
       await loadStorage();
       localStorage.setItem(KEY, key);
       $('pw').value = '';
-      location.hash = '#/list';
+      if (location.hash === '#/list') route(); else location.hash = '#/list';
     } catch (e) { key = ''; $('loginErr').textContent = e.message; }
   }
 
@@ -169,24 +188,24 @@
   }
 
   async function loadList(append = false) {
-    if (!append) { offset = 0; $('rows').innerHTML = '<tr><td colspan="9" class="quiet">불러오는 중...</td></tr>'; }
+    if (!append) { offset = 0; $('rows').innerHTML = '<tr><td colspan="8" class="quiet">불러오는 중...</td></tr>'; }
     try {
       const { sessions } = await api('/api/sessions?' + filters());
       const html = sessions.map((s) => {
         const v = s.vehicle || {};
         return `<tr class="row" data-id="${esc(s.id)}">
           <td class="no-print"><input type="checkbox" class="chk" data-id="${esc(s.id)}"></td>
-          <td>${esc(fmtDate(s.created_at))}</td><td><b>${esc(v.plate || '-')}</b></td><td>${esc(v.model || '-')}</td><td>${esc(v.year || '-')}</td>
+          <td>${esc(fmtDate(s.created_at))}</td><td><b>${esc(v.model || '-')}</b></td><td>${esc(v.year || '-')}</td>
           <td>${badge(s.status)}</td><td>${esc(s.photo_count)}장</td><td>${s.has_result ? '있음' : '<span class="quiet">없음</span>'}</td>
-          <td class="no-print" style="white-space:nowrap"><button data-open="${esc(s.id)}">성적서</button> <button class="danger" data-del="${esc(s.id)}" data-plate="${esc(v.plate || '')}">삭제</button></td></tr>`;
+          <td class="no-print" style="white-space:nowrap"><button data-open="${esc(s.id)}">성적서</button> <button class="danger" data-del="${esc(s.id)}" data-model="${esc(v.model || '')}">삭제</button></td></tr>`;
       }).join('');
       if (append) $('rows').insertAdjacentHTML('beforeend', html);
-      else $('rows').innerHTML = html || '<tr><td colspan="9" class="quiet">해당하는 진단이 없습니다.</td></tr>';
+      else $('rows').innerHTML = html || '<tr><td colspan="8" class="quiet">해당하는 진단이 없습니다.</td></tr>';
       offset += sessions.length;
       $('btnMore').disabled = sessions.length < pageSize;
       $('listInfo').textContent = `${offset}건 표시`;
       $('chkAll').checked = false; updateBulk();
-    } catch (e) { $('rows').innerHTML = `<tr><td colspan="9" class="err">${esc(e.message)}</td></tr>`; }
+    } catch (e) { $('rows').innerHTML = `<tr><td colspan="8" class="err">${esc(e.message)}</td></tr>`; }
   }
 
   // generic JSON -> rows
@@ -207,9 +226,47 @@
     return `<table><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${arr.map((o) =>
       `<tr>${cols.map((c) => `<td>${esc(typeof o === 'object' ? (typeof o[c] === 'object' ? JSON.stringify(o[c]) : o[c]) : o)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
   }
+  const num = (v, d = 3) => (typeof v === 'number' && isFinite(v)) ? v.toFixed(d).replace(/\.?0+$/, '') : esc(v);
+  function cellsHtml(cells) {
+    const vals = cells.map(Number).filter((x) => isFinite(x));
+    if (!vals.length) return '';
+    const min = Math.min(...vals), max = Math.max(...vals), avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+    const dev = max - min;
+    const stat = `<table class="kv"><tr><th>셀 수</th><td>${vals.length}개</td></tr><tr><th>최고</th><td>${num(max)} V (#${vals.indexOf(max) + 1})</td></tr><tr><th>최저</th><td>${num(min)} V (#${vals.indexOf(min) + 1})</td></tr><tr><th>평균</th><td>${num(avg)} V</td></tr><tr><th>편차 (최고-최저)</th><td class="${dev >= 0.1 ? 'sev-high' : dev >= 0.05 ? 'sev-medium' : 'sev-low'}"><b>${num(dev)} V</b></td></tr></table>`;
+    const grid = `<div class="cells">${cells.map((c, i) => { const x = Number(c); const cls = x === max ? ' c-max' : x === min ? ' c-min' : ''; return `<div class="cell${cls}"><span>${i + 1}</span>${isFinite(x) ? num(x) : esc(c)}</div>`; }).join('')}</div>`;
+    return `<h4 style="margin:14px 0 6px">셀 전압 (${vals.length}셀)</h4>${stat}${grid}`;
+  }
+  function batteryHtml(d) {
+    d = d || {};
+    const used = new Set();
+    const kv = [];
+    for (const [k, label, unit] of BAT) {
+      if (d[k] == null || used.has(label)) continue;
+      used.add(label); used.add(k);
+      const v = d[k];
+      kv.push([label, (typeof v === 'number' ? num(v) : esc(v)) + (unit ? ' ' + unit : '')]);
+    }
+    // 온도가 배열(모듈별)로 오면 요약
+    for (const k of ['temperatures', 'module_temps']) {
+      if (Array.isArray(d[k]) && d[k].length) { used.add(k); const t = d[k].map(Number).filter(isFinite); kv.push(['온도 (모듈별)', `최고 ${num(Math.max(...t), 1)} / 최저 ${num(Math.min(...t), 1)} / 평균 ${num(t.reduce((a, b) => a + b, 0) / t.length, 1)} ℃ · ${esc(d[k].join(', '))}`]); }
+    }
+    let h = kv.length ? `<table class="kv">${kv.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`).join('')}</table>` : '';
+    let cells = null;
+    for (const k of CELL_KEYS) if (Array.isArray(d[k])) { cells = d[k]; used.add(k); break; }
+    if (cells) h += cellsHtml(cells);
+    const rest = Object.fromEntries(Object.entries(d).filter(([k]) => !used.has(k)));
+    const restRows = flat(rest);
+    if (restRows.length) h += `<h4 style="margin:14px 0 6px">기타</h4>` + kvTable(restRows);
+    return h || '<p class="quiet">없음</p>';
+  }
+  function opinionHtml(r) {
+    let text = '';
+    for (const k of OPINION_KEYS) if (r && r[k]) { text = String(r[k]); break; }
+    return `<div class="opinion${text ? '' : ' empty'}">${text ? esc(text) : '<span class="quiet">AI 의견이 아직 없습니다.</span>'}</div>`;
+  }
   function resultHtml(r) {
     if (!r) return '<p class="quiet">아직 진단 결과가 없습니다.</p>';
-    const { _worker_id, _created_at, summary, severity, confidence, ...rest } = r;
+    const { _worker_id, _created_at, summary, severity, confidence, ai_opinion, opinion, comment, ai_comment, ...rest } = r;
     let h = '';
     if (summary) h += `<p class="summary">${esc(summary)}</p>`;
     const line = [];
@@ -218,11 +275,11 @@
     if (line.length) h += `<p>${line.join(' · ')}</p>`;
     const kv = [];
     for (const [k, v] of Object.entries(rest)) {
-      if (Array.isArray(v) && v.length) h += `<h4 style="margin:14px 0 6px">${esc(k)}</h4>` + objTable(v);
+      if (Array.isArray(v) && v.length) h += `<h4 style="margin:14px 0 6px">${esc(RES[k] || k)}</h4>` + objTable(v);
       else if (v && typeof v === 'object') kv.push(...flat(v, k));
       else kv.push([k, v]);
     }
-    if (kv.length) h += kvTable(kv);
+    if (kv.length) h += kvTable(kv, RES);
     return h;
   }
 
@@ -236,14 +293,15 @@
       $('btnDelete').dataset.id = id;
       const v = s.vehicle || {};
       $('report').innerHTML = `
-        <div style="display:flex;align-items:center;justify-content:space-between"><h2>차량 AI 진단 성적서</h2><svg class="logo" viewBox="0 0 120 40" width="105" height="35" aria-label="qoem" role="img"><text x="2" y="31" font-family="Arial Rounded MT Bold, Nunito, Arial, sans-serif" font-size="34" font-weight="700" fill="#2fb34a" letter-spacing="-1">qoem</text><path d="M104 7c5-3 10-2 13 1-3 4-8 5-13 3 0-1 0-3 0-4z" fill="#8ad24d"/></svg></div>
+        <div style="display:flex;align-items:center;justify-content:space-between"><h2>폐배터리 AI 진단 성적서</h2><svg class="logo" viewBox="0 0 120 40" width="105" height="35" aria-label="qoem" role="img"><text x="2" y="31" font-family="Arial Rounded MT Bold, Nunito, Arial, sans-serif" font-size="34" font-weight="700" fill="#2fb34a" letter-spacing="-1">qoem</text><path d="M104 7c5-3 10-2 13 1-3 4-8 5-13 3 0-1 0-3 0-4z" fill="#8ad24d"/></svg></div>
         <p class="quiet">접수 ${esc(fmtDate(s.created_at))} · 상태 ${badge(s.status)} · 세션 ${esc(s.id)}${s.result?._created_at ? ' · 진단 완료 ' + esc(fmtDate(s.result._created_at)) : ''}${s.result?._worker_id ? ' · 진단 PC ' + esc(s.result._worker_id) : ''}</p>
-        <h3>차량 정보</h3>${kvTable(flat(v), VEH)}
-        <h3>접수 데이터</h3>${kvTable(flat(s.data || {}))}
+        <h3>차량 · 배터리 정보</h3>${kvTable(flat(v).filter(([k]) => !VEH_HIDE.has(k)), VEH)}
+        <h3>배터리 측정 데이터</h3>${batteryHtml(s.data)}
         <h3>진단 결과</h3>${resultHtml(s.result)}
+        <h3>AI 의견</h3>${opinionHtml(s.result)}
         <h3>사진 (${s.photos.length}장)</h3><div class="photos" id="photos">${s.photos.map((p) => `<figure data-pid="${esc(p.id)}"><img alt="${esc(p.filename)}"><figcaption>${esc(p.filename)} · ${esc(fmtBytes(p.size))}</figcaption></figure>`).join('') || '<p class="quiet">없음</p>'}</div>
         <div class="sign"><div>점검자 (서명)</div><div>확인자 (서명)</div><div>발행일 ${esc(new Date().toLocaleDateString('ko-KR'))}</div></div>
-        <p class="quiet" style="margin-top:16px">발행: <span class="brand">qoem</span> 차량 AI 진단 시스템</p>`;
+        <p class="quiet" style="margin-top:16px">발행: <span class="brand">qoem</span> 배터리 AI 진단 시스템</p>`;
       // photos need the auth header, so load them as blobs
       for (const p of s.photos) {
         try {
@@ -303,7 +361,7 @@
   $('btnRaw').onclick = () => $('raw').classList.toggle('hidden');
   $('rows').addEventListener('click', (e) => {
     const del = e.target.closest('button[data-del]');
-    if (del) { e.stopPropagation(); deleteSessions([del.dataset.del], `차량 ${del.dataset.plate || ''} 진단 1건`); return; }
+    if (del) { e.stopPropagation(); deleteSessions([del.dataset.del], `${del.dataset.model || '차량'} 진단 1건`); return; }
     if (e.target.classList.contains('chk')) { updateBulk(); return; }
     const tr = e.target.closest('tr.row'); if (!tr) return;
     location.hash = '#/s/' + encodeURIComponent(tr.dataset.id);
